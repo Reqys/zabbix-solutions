@@ -7,7 +7,7 @@ It is built for a SOC/NOC team that monitors servers for several customers:
 - **One email, team in CC.** The customer gets the alert, with your SOC/NOC team in CC.
 - **The team sees more.** Each customer only gets alerts from its own minimum severity (e.g. High). Anything below that goes to the team only.
 - **Working hours.** Outside a customer's working hours, only the team is emailed.
-- **Escalation.** If a problem is still open and not acknowledged after e.g. 30 minutes, an escalation email goes to the team lead.
+- **Escalation.** If a problem is still open and not acknowledged after e.g. 2 hours, an escalation email goes to the team lead.
 - **Log in Zabbix.** After each email, the script leaves a comment on the problem: who got it, and why anyone was skipped.
 - **Turkish or English** email text, per customer.
 
@@ -47,9 +47,9 @@ With this file, for a host with `{$CUSTOMER_ID}` = `customer_a`:
 | Average, Tuesday 14:00 | Team only (below the customer's `high`) |
 | High, Saturday 03:00 | Team only (outside working hours) |
 | Information | Nobody (below the team's `warning` too) |
-| Still unacknowledged 30 min later | Escalation email to the team lead |
+| Still unacknowledged 2 hours later | Escalation email to the team lead |
 
-Hosts whose `{$CUSTOMER_ID}` is not in the file go to the team only.
+**Hosts without a customer go to the team only:** a host with no `{$CUSTOMER_ID}` macro (e.g. your own internal servers), or with an ID that is not in the file. The comment in Zabbix says which.
 
 | Setting | Meaning |
 |---|---|
@@ -138,7 +138,7 @@ For both:
 *Alerts → Actions → Trigger actions → Create action*
 
 - **Conditions:** *Trigger severity ≥ Warning*: the lowest severity anyone (usually the team) should get.
-- **Operations:** set *Default operation step duration* to `30m`, then add:
+- **Operations:** set *Default operation step duration* to `2h` (how long before escalating), then add:
   1. Steps **1–1**: *Send message* to the user from step 5 via **Graph email**.
   2. Steps **2–2**: *Send message* to the team lead via **Graph email (escalation)**, with the operation condition *Event is not acknowledged*.
 

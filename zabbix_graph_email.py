@@ -261,8 +261,11 @@ def plan_recipients(target, severity):
             notes.append(f"team skipped: below {SEVERITY_NAMES[team_min]}")
 
     # The customer
+    # A host without the macro gets the literal text "{$CUSTOMER_ID}" from Zabbix
     customer = None
-    if target == "team" or target not in config:
+    if not target.strip() or target.startswith("{$"):
+        notes.append("host has no {$CUSTOMER_ID}, sent to the team")
+    elif target == "team" or target not in config:
         notes.append(f"customer '{target}' is not in customers.ini")
     else:
         section = config[target]
@@ -334,8 +337,12 @@ def build_email(event, disk, graphs, plan, smtp_user, text, escalation):
     banner = ""
     if escalation:
         minutes = max(0, int(time.time()) - int(event["clock"])) // 60
+        hours, rest = divmod(minutes, 60)
+        duration = (text["duration_hm"].format(h=hours, m=rest) if hours
+                    else text["duration_m"].format(m=minutes))
+        banner_text = text["escalation_banner"].format(duration=duration, minutes=minutes)
         banner = (f'<p style="background:#E45959;color:#fff;padding:8px 12px">'
-                  f'<strong>{escape(text["escalation_banner"].format(minutes=minutes))}</strong></p>')
+                  f'<strong>{escape(banner_text)}</strong></p>')
     link = ""
     if ZABBIX_PUBLIC_URL:
         url = f"{ZABBIX_PUBLIC_URL}/tr_events.php?triggerid={event['objectid']}&eventid={event['eventid']}"

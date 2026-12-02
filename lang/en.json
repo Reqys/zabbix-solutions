@@ -15,7 +15,9 @@
   "view_in_zabbix": "View in Zabbix",
   "graph_alt": "Graph",
   "escalation_prefix": "ESCALATION",
-  "escalation_banner": "This problem has been unresolved for {minutes} minutes.",
+  "escalation_banner": "This problem has been unresolved for {duration}.",
+  "duration_hm": "{h} h {m} min",
+  "duration_m": "{m} min",
   "closing": "Best regards.",
   "unknown_host": "Unknown host",
   "severities": {

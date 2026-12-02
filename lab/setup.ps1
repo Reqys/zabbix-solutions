@@ -94,7 +94,7 @@ $escalationUser = (Invoke-Zbx 'user.create' @{
 # --- One action: step 1 main email, step 2 escalation -----------------------
 # Severity >= Warning (the lowest anyone wants: the team). The script decides
 # per customer. Step 2 only runs if the problem is still not acknowledged.
-# Lab: escalate after 2 minutes so you can watch it; use 30m in production.
+# Lab: escalate after 2 minutes so you can watch it; use e.g. 2h in production.
 Invoke-Zbx 'action.create' @{
     name = 'Graph email'; eventsource = 0; status = 0; esc_period = '2m'
     filter = @{ evaltype = 0; conditions = @(@{ conditiontype = 4; operator = 5; value = '2' }) }   # severity >= Warning

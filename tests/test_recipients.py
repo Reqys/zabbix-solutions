@@ -67,6 +67,9 @@ check("customer without limits, Information (below team) -> customer only",
 check("unknown customer -> team only", z.plan_recipients("nobody", HIGH),
       to=["soc-noc@co.com"], notes=["customer 'nobody' is not in customers.ini"])
 check("unknown customer, Information -> nobody", z.plan_recipients("nobody", INFO), to=[])
+check("host without {$CUSTOMER_ID} (Zabbix passes the macro text) -> team only",
+      z.plan_recipients("{$CUSTOMER_ID}", HIGH),
+      to=["soc-noc@co.com"], cc=[], notes=["host has no {$CUSTOMER_ID}, sent to the team"])
 check("address given (escalation/team) -> only that", z.plan_recipients("lead@co.com, boss@co.com", INFO),
       to=["lead@co.com", "boss@co.com"], cc=[], bcc=[])
 at(6, 11)   # Saturday 11:00

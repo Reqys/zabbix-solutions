@@ -15,7 +15,9 @@
   "view_in_zabbix": "Zabbix'te görüntüle",
   "graph_alt": "Grafik",
   "escalation_prefix": "ESKALASYON",
-  "escalation_banner": "Bu problem {minutes} dakikadır çözülmedi.",
+  "escalation_banner": "Bu problem {duration}dır çözülmedi.",
+  "duration_hm": "{h} saat {m} dakika",
+  "duration_m": "{m} dakika",
   "closing": "Saygılarımla.",
   "unknown_host": "Bilinmeyen host",
   "severities": {
