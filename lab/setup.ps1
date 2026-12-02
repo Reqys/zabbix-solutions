@@ -44,7 +44,7 @@ for ($i = 0; $i -lt 60; $i++) {
 Write-Host "Zabbix API $v is up"
 $script:auth = Invoke-Zbx 'user.login' @{ username = 'Admin'; password = 'zabbix' }
 
-if (Invoke-Zbx 'mediatype.get' @{ output = @('mediatypeid'); filter = @{ name = 'Graph email (customer)' } }) {
+if (Invoke-Zbx 'mediatype.get' @{ output = @('mediatypeid'); filter = @{ name = 'Graph email' } }) {
     Write-Host 'Lab is already configured. For a fresh start: docker compose down -v, then run this again.'
     return
 }
@@ -67,37 +67,45 @@ foreach ($m in @(@('{$SMTP_USER}', 'zabbix@lab.example.com'), @('{$SMTP_PASSWORD
     Invoke-Zbx 'usermacro.createglobal' @{ macro = $m[0]; value = $m[1] } | Out-Null
 }
 
-# --- Two media types: customer mode and team mode ---------------------------
-function New-GraphMediaType($name, $secondParam) {
+# --- Two media types: main email and escalation ----------------------------
+function New-GraphMediaType($name, [string[]]$params) {
+    $i = 0
     (Invoke-Zbx 'mediatype.create' @{
         name = $name; type = 1; status = 0; exec_path = 'zabbix_graph_email.py'
-        parameters = @(@{ sortorder = 0; value = '{EVENT.ID}' }, @{ sortorder = 1; value = $secondParam })
+        parameters = @($params | ForEach-Object { @{ sortorder = $i++; value = $_ } })
         message_templates = @(@{ eventsource = 0; recovery = 0; subject = 'Problem: {EVENT.NAME}'; message = '{EVENT.NAME}' })
     }).mediatypeids[0]
 }
-$customerMt = New-GraphMediaType 'Graph email (customer)' '{$CUSTOMER_ID}'
-$teamMt = New-GraphMediaType 'Graph email (SOC/NOC team)' '{ALERT.SENDTO}'
+$mainMt = New-GraphMediaType 'Graph email' @('{EVENT.ID}', '{$CUSTOMER_ID}')
+$escalationMt = New-GraphMediaType 'Graph email (escalation)' @('{EVENT.ID}', '{ALERT.SENDTO}', 'escalation')
 
-# Customer mode: Admin receives it; "Send to" is unused, customers.ini decides
-Invoke-Zbx 'user.update' @{ userid = '1'; medias = @(@{ mediatypeid = $customerMt; sendto = 'unused'; active = 0; severity = 63; period = '1-7,00:00-24:00' }) } | Out-Null
+# Main email: Admin has the media; "Send to" is unused, customers.ini decides
+Invoke-Zbx 'user.update' @{ userid = '1'; medias = @(@{ mediatypeid = $mainMt; sendto = 'unused'; active = 0; severity = 63; period = '1-7,00:00-24:00' }) } | Out-Null
 
-# Team mode: a user whose "Send to" is the team mailbox
+# Escalation: a user whose "Send to" is the team lead
 $adminGroup = (Invoke-Zbx 'usergroup.get' @{ output = @('usrgrpid'); filter = @{ name = 'Zabbix administrators' } })[0].usrgrpid
 $role = (Invoke-Zbx 'role.get' @{ output = @('roleid'); filter = @{ name = 'Super admin role' } })[0].roleid
-$teamUser = (Invoke-Zbx 'user.create' @{
-    username = 'soc-noc'; name = 'SOC/NOC'; surname = 'Team'; passwd = 'Lab-only-pass-123'
+$escalationUser = (Invoke-Zbx 'user.create' @{
+    username = 'escalation'; name = 'SOC/NOC'; surname = 'Team lead'; passwd = 'Lab-only-pass-123'
     roleid = $role; usrgrps = @(@{ usrgrpid = $adminGroup })
-    medias = @(@{ mediatypeid = $teamMt; sendto = @('soc-noc@lab.example.com'); active = 0; severity = 63; period = '1-7,00:00-24:00' })
+    medias = @(@{ mediatypeid = $escalationMt; sendto = @('team-lead@lab.example.com'); active = 0; severity = 63; period = '1-7,00:00-24:00' })
 }).userids[0]
 
-# --- One action per version, severity Warning or higher ---------------------
-foreach ($a in @(@('Graph email to customer', $customerMt, '1'), @('Graph email to SOC/NOC team', $teamMt, $teamUser))) {
-    Invoke-Zbx 'action.create' @{
-        name = $a[0]; eventsource = 0; status = 0; esc_period = '1h'
-        filter = @{ evaltype = 0; conditions = @(@{ conditiontype = 4; operator = 5; value = '2' }) }
-        operations = @(@{ operationtype = 0; opmessage = @{ default_msg = 1; mediatypeid = $a[1] }; opmessage_usr = @(@{ userid = $a[2] }) })
-    } | Out-Null
-}
+# --- One action: step 1 main email, step 2 escalation -----------------------
+# Severity >= Warning (the lowest anyone wants: the team). The script decides
+# per customer. Step 2 only runs if the problem is still not acknowledged.
+# Lab: escalate after 2 minutes so you can watch it; use 30m in production.
+Invoke-Zbx 'action.create' @{
+    name = 'Graph email'; eventsource = 0; status = 0; esc_period = '2m'
+    filter = @{ evaltype = 0; conditions = @(@{ conditiontype = 4; operator = 5; value = '2' }) }   # severity >= Warning
+    operations = @(
+        @{ operationtype = 0; esc_step_from = 1; esc_step_to = 1
+           opmessage = @{ default_msg = 1; mediatypeid = $mainMt }; opmessage_usr = @(@{ userid = '1' }) },
+        @{ operationtype = 0; esc_step_from = 2; esc_step_to = 2; evaltype = 0
+           opconditions = @(@{ conditiontype = 14; operator = 0; value = '0' })                      # not acknowledged
+           opmessage = @{ default_msg = 1; mediatypeid = $escalationMt }; opmessage_usr = @(@{ userid = $escalationUser }) }
+    )
+} | Out-Null
 
 # --- A customer host and test alerts ---------------------------------------
 $zabbixServerHost = (Invoke-Zbx 'host.get' @{ output = @('hostid'); filter = @{ host = 'Zabbix server' } })[0].hostid

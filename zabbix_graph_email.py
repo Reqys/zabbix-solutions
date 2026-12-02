@@ -2,15 +2,24 @@
 """
 Zabbix Graph Email
 
-Called by Zabbix as an alert script with two parameters:
-    {EVENT.ID}  {$CUSTOMER_ID}     customer mode: To / CC / BCC from customers.ini
-    {EVENT.ID}  {ALERT.SENDTO}     team mode: only to the address(es) given
+Called by Zabbix as an alert script:
 
-From the event it finds the trigger and all of the trigger's items, downloads
-graphs covering the time around the alert, and emails them.
+    {EVENT.ID}  {$CUSTOMER_ID}                 main email
+    {EVENT.ID}  {ALERT.SENDTO}                 straight to the given address(es)
+    {EVENT.ID}  {ALERT.SENDTO}  escalation     escalation email
 
-Exit code 0 = email sent, 1 = failed. On failure Zabbix marks the alert as
-failed and shows the last output line in Reports -> Action log.
+Main email: recipients come from customers.ini. The customer gets the email
+(To / CC / BCC) with the SOC/NOC team from the [team] section in CC. The
+customer is skipped, and only the team gets it, when the alert is below the
+customer's min_severity or outside the customer's working_hours.
+
+From the event the script finds the trigger and all of its items, downloads
+graphs covering the time around the alert and sends one email. Afterwards it
+adds a comment to the problem in Zabbix saying who got the email, and why
+anyone was skipped.
+
+Exit code 0 = done, 1 = failed. On failure Zabbix marks the alert as failed and
+shows the last output line in Reports -> Action log.
 """
 
 import configparser
@@ -42,16 +51,11 @@ VERIFY_TLS = os.getenv("ZABBIX_VERIFY_TLS", "true").lower() != "false"
 GRAPH_MINUTES_BEFORE = int(os.getenv("GRAPH_MINUTES_BEFORE", "60"))
 LOG_FILE = os.getenv("LOG_FILE", "/tmp/zabbix_graph_email.log")
 EMAIL_LANGUAGE = os.getenv("EMAIL_LANGUAGE", "tr")
+EVENT_COMMENTS = os.getenv("EVENT_COMMENTS", "true").lower() != "false"
 LANG_DIR = os.getenv("LANG_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "lang"))
 
-SEVERITY_COLORS = {
-    "0": "#97AAB3",  # Not classified
-    "1": "#7499FF",  # Information
-    "2": "#FFC859",  # Warning
-    "3": "#FFA059",  # Average
-    "4": "#E97659",  # High
-    "5": "#E45959",  # Disaster
-}
+SEVERITY_NAMES = ["not_classified", "information", "warning", "average", "high", "disaster"]
+SEVERITY_COLORS = ["#97AAB3", "#7499FF", "#FFC859", "#FFA059", "#E97659", "#E45959"]
 NUMERIC_TYPES = {"0", "3"}  # float, unsigned
 
 logging.basicConfig(
@@ -111,6 +115,17 @@ def get_smtp_settings():
     if missing:
         raise AlertError(f"Missing global macros: {', '.join(missing)}")
     return settings
+
+
+def add_event_comment(event_id, message):
+    """Leave a note on the problem in Zabbix (shown in its history).
+    Never fails the alert: the email matters more than the note."""
+    if not EVENT_COMMENTS:
+        return
+    try:
+        api("event.acknowledge", {"eventids": event_id, "action": 4, "message": message[:2048]})
+    except Exception as error:
+        log.warning("Could not add comment to event %s: %s", event_id, error)
 
 
 # ------------------------------------------------------------- Disk details
@@ -189,31 +204,86 @@ def fetch_graphs(items, event_clock):
 
 # ------------------------------------------------------------ Recipients
 
-def get_recipients(target):
-    """Team mode: target is one or more email addresses (from {ALERT.SENDTO}).
-    Customer mode: target is a customer ID looked up in customers.ini, whose
-    section may set `language = en` to override EMAIL_LANGUAGE.
-    Returns (to, cc, bcc, language)."""
-    if "@" in target:
-        to = [a.strip() for a in re.split(r"[,;]", target) if a.strip()]
-        return to, [], [], EMAIL_LANGUAGE
+def split_addresses(value):
+    return [a.strip() for a in re.split(r"[,;]", value or "") if a.strip()]
 
-    customer_id = target
-    config = configparser.ConfigParser()
+
+def parse_severity(value, setting):
+    """'high', 'High', '4' -> 4. Empty means every severity."""
+    value = (value or "").strip().lower().replace(" ", "_")
+    if not value:
+        return 0
+    if value.isdigit() and int(value) < len(SEVERITY_NAMES):
+        return int(value)
+    if value in SEVERITY_NAMES:
+        return SEVERITY_NAMES.index(value)
+    raise AlertError(f"Invalid {setting} '{value}' (use one of: {', '.join(SEVERITY_NAMES)})")
+
+
+def in_working_hours(spec, now):
+    """Zabbix time period syntax, e.g. '1-5,09:00-18:00;6,10:00-14:00'
+    (days 1-7, 1 = Monday). Several periods are separated by ';'."""
+    minute = now.hour * 60 + now.minute
+    for period in filter(None, (p.strip() for p in spec.split(";"))):
+        m = re.fullmatch(r"([1-7])(?:-([1-7]))?,(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})", period)
+        if not m:
+            raise AlertError(f"Invalid working_hours '{spec}' (example: 1-5,09:00-18:00)")
+        first_day, last_day = int(m[1]), int(m[2] or m[1])
+        start, end = int(m[3]) * 60 + int(m[4]), int(m[5]) * 60 + int(m[6])
+        if first_day <= now.isoweekday() <= last_day and start <= minute < end:
+            return True
+    return False
+
+
+def plan_recipients(target, severity):
+    """Work out who gets this alert.
+
+    Returns a dict: to, cc, bcc (lists), language, notes (why anyone was
+    skipped). An empty 'to' means nobody should get this alert."""
+    if "@" in target:
+        return {"to": split_addresses(target), "cc": [], "bcc": [],
+                "language": EMAIL_LANGUAGE, "notes": []}
+
+    config = configparser.ConfigParser(interpolation=None)
     if not config.read(CUSTOMERS_INI_PATH, encoding="utf-8"):
         raise AlertError(f"Cannot read {CUSTOMERS_INI_PATH}")
-    section = customer_id if customer_id in config else "default"
-    if section not in config:
-        raise AlertError(f"Customer '{customer_id}' not in {CUSTOMERS_INI_PATH} and no [default] section")
+    notes = []
 
-    def split(field):
-        return [a.strip() for a in config[section].get(field, "").split(",") if a.strip()]
+    # The SOC/NOC team
+    team_to, team_language = [], EMAIL_LANGUAGE
+    if "team" in config:
+        team = config["team"]
+        team_language = team.get("language", EMAIL_LANGUAGE).strip()
+        team_min = parse_severity(team.get("min_severity"), "min_severity in [team]")
+        if severity >= team_min:
+            team_to = split_addresses(team.get("to"))
+        else:
+            notes.append(f"team skipped: below {SEVERITY_NAMES[team_min]}")
 
-    to, cc, bcc = split("to"), split("cc"), split("bcc")
-    if not to:
-        raise AlertError(f"No 'to' address for [{section}]")
-    language = config[section].get("language", EMAIL_LANGUAGE).strip()
-    return to, cc, bcc, language
+    # The customer
+    customer = None
+    if target == "team" or target not in config:
+        notes.append(f"customer '{target}' is not in customers.ini")
+    else:
+        section = config[target]
+        customer_min = parse_severity(section.get("min_severity"), f"min_severity in [{target}]")
+        hours = section.get("working_hours", "").strip()
+        if severity < customer_min:
+            notes.append(f"{target} skipped: below {SEVERITY_NAMES[customer_min]}")
+        elif hours and not in_working_hours(hours, datetime.now()):
+            notes.append(f"{target} skipped: outside working hours ({hours})")
+        else:
+            customer = section
+
+    if customer is not None:
+        to = split_addresses(customer.get("to"))
+        if not to:
+            raise AlertError(f"No 'to' address for [{target}]")
+        cc = [a for a in split_addresses(customer.get("cc")) + team_to if a not in to]
+        return {"to": to, "cc": list(dict.fromkeys(cc)), "bcc": split_addresses(customer.get("bcc")),
+                "language": customer.get("language", EMAIL_LANGUAGE).strip(), "notes": notes}
+
+    return {"to": team_to, "cc": [], "bcc": [], "language": team_language, "notes": notes}
 
 
 # ------------------------------------------------------------------- Email
@@ -230,18 +300,23 @@ def load_language(code):
         raise AlertError(f"Language file not found: {path}")
 
 
-def build_email(event, disk, graphs, to, cc, smtp_user, text):
+def build_email(event, disk, graphs, plan, smtp_user, text, escalation):
+    level = int(event["severity"])
     severity = text["severities"].get(event["severity"], event["severity"])
-    color = SEVERITY_COLORS.get(event["severity"], "#97AAB3")
+    color = SEVERITY_COLORS[level] if level < len(SEVERITY_COLORS) else SEVERITY_COLORS[0]
     host = event["hosts"][0]["name"] if event["hosts"] else text["unknown_host"]
     started = datetime.fromtimestamp(int(event["clock"])).strftime(text["date_format"])
 
+    subject = text["subject"].format(severity=severity, host=host, alert=event["name"])
+    if escalation:
+        subject = f"[{text['escalation_prefix']}] {subject}"
+
     msg = MIMEMultipart("related")
-    msg["Subject"] = text["subject"].format(severity=severity, host=host, alert=event["name"])
+    msg["Subject"] = subject
     msg["From"] = smtp_user
-    msg["To"] = ", ".join(to)
-    if cc:
-        msg["Cc"] = ", ".join(cc)
+    msg["To"] = ", ".join(plan["to"])
+    if plan["cc"]:
+        msg["Cc"] = ", ".join(plan["cc"])
 
     labels = text["labels"]
     rows = [(labels["host"], host), (labels["alert"], event["name"]),
@@ -256,6 +331,11 @@ def build_email(event, disk, graphs, to, cc, smtp_user, text):
         f'<td style="padding:4px 0"><strong>{escape(v)}</strong></td></tr>'
         for k, v in rows
     )
+    banner = ""
+    if escalation:
+        minutes = max(0, int(time.time()) - int(event["clock"])) // 60
+        banner = (f'<p style="background:#E45959;color:#fff;padding:8px 12px">'
+                  f'<strong>{escape(text["escalation_banner"].format(minutes=minutes))}</strong></p>')
     link = ""
     if ZABBIX_PUBLIC_URL:
         url = f"{ZABBIX_PUBLIC_URL}/tr_events.php?triggerid={event['objectid']}&eventid={event['eventid']}"
@@ -267,7 +347,7 @@ def build_email(event, disk, graphs, to, cc, smtp_user, text):
 
     html = f"""<html><body style="font-family:Arial,sans-serif;font-size:14px;color:#222">
 <p>{escape(text["greeting"])}</p>
-<p>{escape(text["intro"])}</p>
+{banner}<p>{escape(text["intro"])}</p>
 <div style="border-left:4px solid {color};padding-left:12px"><table>{table}</table></div>
 {graph_html}{link}
 <p>{escape(text["closing"])}</p>
@@ -291,19 +371,25 @@ def send(msg, recipients, smtp):
 
 # -------------------------------------------------------------------- Main
 
-def main(event_id, target):
+def main(event_id, target, escalation):
     if not event_id.isdigit():
         raise AlertError(f"Invalid event ID '{event_id}' (is the parameter {{EVENT.ID}}?)")
 
     event = get_event(event_id)
+    plan = plan_recipients(target, int(event["severity"]))
+    kind = "Escalation email" if escalation else "Graph email"
+    notes = "; ".join(plan["notes"])
+
+    if not plan["to"]:
+        log.info("Event %s: nobody to send to (%s)", event_id, notes)
+        add_event_comment(event_id, f"{kind} not sent: {notes or 'no recipients'}")
+        return
+
+    text = load_language(plan["language"])
     items = get_trigger_items(event["objectid"])
     numeric = [i for i in items if i["value_type"] in NUMERIC_TYPES]
-    log.info("Event %s '%s' on %s, %d item(s), recipients %s",
+    log.info("Event %s '%s' on %s, %d item(s), target %s",
              event_id, event["name"], [h["host"] for h in event["hosts"]], len(numeric), target)
-
-    # Check recipients and language first, so a config mistake fails fast
-    to, cc, bcc, language = get_recipients(target)
-    text = load_language(language)
 
     disk = None
     disk_items = [i for i in numeric if i["key_"].startswith("vfs.fs")]
@@ -315,21 +401,29 @@ def main(event_id, target):
             numeric = percent
 
     graphs = fetch_graphs(numeric, event["clock"]) if numeric else []
-    if not numeric:
-        log.info("Trigger has no numeric items, sending without a graph")
-
     smtp = get_smtp_settings()
-    msg = build_email(event, disk, graphs, to, cc, smtp["SMTP_USER"], text)
-    send(msg, to + cc + bcc, smtp)
-    log.info("Email (%s) sent to %s (cc %d, bcc %d)", language, ", ".join(to), len(cc), len(bcc))
+    msg = build_email(event, disk, graphs, plan, smtp["SMTP_USER"], text, escalation)
+    send(msg, plan["to"] + plan["cc"] + plan["bcc"], smtp)
+
+    summary = f"{kind} sent. To: {', '.join(plan['to'])}"
+    if plan["cc"]:
+        summary += f". CC: {', '.join(plan['cc'])}"
+    if plan["bcc"]:
+        summary += f". BCC: {len(plan['bcc'])} address(es)"
+    summary += f". Language: {plan['language']}."
+    if notes:
+        summary += f" ({notes})"
+    log.info("Event %s: %s", event_id, summary)
+    add_event_comment(event_id, summary)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("Usage: zabbix_graph_email.py <EVENT_ID> <CUSTOMER_ID | EMAIL[,EMAIL...]>")
+    args = sys.argv[1:]
+    if len(args) not in (2, 3) or (len(args) == 3 and args[2] != "escalation"):
+        print("Usage: zabbix_graph_email.py <EVENT_ID> <CUSTOMER_ID | EMAIL[,EMAIL...]> [escalation]")
         sys.exit(1)
     try:
-        main(sys.argv[1], sys.argv[2])
+        main(args[0], args[1], escalation=len(args) == 3)
     except Exception as error:  # report every failure to Zabbix
         log.error("Failed: %s", error)
         sys.exit(1)

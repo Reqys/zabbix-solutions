@@ -1,17 +1,32 @@
 # Copy to /etc/zabbix/customers.ini (or set CUSTOMERS_INI_PATH in .env).
-# One section per customer. The section name is the customer ID, set on hosts
-# as the user macro {$CUSTOMER_ID}. cc and bcc are optional, comma-separated.
-# language is optional (tr or en); without it EMAIL_LANGUAGE from .env is used.
+#
+# [team] is your SOC/NOC team. Every other section is a customer; its name is
+# the customer ID, set on hosts as the user macro {$CUSTOMER_ID}.
+#
+# Who gets an alert:
+#   customer gets it  -> one email: To = customer, CC = customer cc + team
+#   customer skipped  -> the team only (below min_severity, outside
+#                        working_hours, or the customer ID is not in this file)
+#
+# Settings (all optional except to):
+#   to, cc, bcc     comma-separated addresses
+#   min_severity    not_classified, information, warning, average, high, disaster
+#   working_hours   Zabbix time period syntax: days 1-7 (1 = Monday), several
+#                   periods separated by ';', e.g. 1-5,09:00-18:00;6,10:00-14:00
+#   language        tr or en (default: EMAIL_LANGUAGE from .env)
+
+[team]
+to = soc-noc@yourcompany.example.com
+min_severity = warning
 
 [customer_a]
 to = noc@customer-a.example.com
-cc = it-manager@customer-a.example.com, oncall@customer-a.example.com
-bcc = monitoring@example.com
+cc = it-manager@customer-a.example.com
+bcc = audit@yourcompany.example.com
+min_severity = high
+working_hours = 1-5,09:00-18:00
 
 [customer_b]
 to = alerts@customer-b.example.com
 language = en
-
-# Used when a host's {$CUSTOMER_ID} is missing from this file
-[default]
-to = monitoring@example.com
+min_severity = average
