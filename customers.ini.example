@@ -1,6 +1,7 @@
 # Copy to /etc/zabbix/customers.ini (or set CUSTOMERS_INI_PATH in .env).
 # One section per customer. The section name is the customer ID, set on hosts
 # as the user macro {$CUSTOMER_ID}. cc and bcc are optional, comma-separated.
+# language is optional (tr or en); without it EMAIL_LANGUAGE from .env is used.
 
 [customer_a]
 to = noc@customer-a.example.com
@@ -9,6 +10,7 @@ bcc = monitoring@example.com
 
 [customer_b]
 to = alerts@customer-b.example.com
+language = en
 
 # Used when a host's {$CUSTOMER_ID} is missing from this file
 [default]

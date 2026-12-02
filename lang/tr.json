@@ -1,0 +1,27 @@
+{
+  "subject": "[{severity}] {host}: {alert}",
+  "greeting": "Selamlar,",
+  "intro": "Aşağıdaki alarm tetiklendi:",
+  "labels": {
+    "host": "Host",
+    "alert": "Alarm",
+    "severity": "Önem",
+    "started": "Başlangıç",
+    "disk": "Disk"
+  },
+  "disk_used": "{fs}: %{percent} dolu",
+  "disk_sizes": " ({used} / {total})",
+  "date_format": "%d.%m.%Y %H:%M:%S",
+  "view_in_zabbix": "Zabbix'te görüntüle",
+  "graph_alt": "Grafik",
+  "closing": "Saygılarımla.",
+  "unknown_host": "Bilinmeyen host",
+  "severities": {
+    "0": "Sınıflandırılmamış",
+    "1": "Bilgi",
+    "2": "Uyarı",
+    "3": "Ortalama",
+    "4": "Yüksek",
+    "5": "Felaket"
+  }
+}

@@ -25,6 +25,7 @@ function Invoke-Docker {
 # --- Files the containers need -------------------------------------------
 New-Item -ItemType Directory -Force "$lab\alertscripts", "$lab\certs" | Out-Null
 Copy-Item "$lab\..\zabbix_graph_email.py" "$lab\alertscripts\" -Force
+Copy-Item "$lab\..\lang" "$lab\alertscripts\" -Recurse -Force
 if (-not (Test-Path "$lab\certs\cert.pem")) {
     # Self-signed certificate so Mailpit offers STARTTLS, like a real mail server
     Invoke-Docker run --rm -v "${lab}\certs:/certs" alpine/openssl req -x509 -newkey rsa:2048 -nodes `

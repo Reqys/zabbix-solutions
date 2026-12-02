@@ -9,6 +9,8 @@ It works in two modes, so you can use one or both:
 | **Customer** | Each customer's own To / CC / BCC list from `customers.ini` | `{$CUSTOMER_ID}` |
 | **SOC/NOC team** | Only your monitoring team | `{ALERT.SENDTO}` |
 
+Emails can be sent in **Turkish or English**; the text lives in `lang/tr.json` and `lang/en.json`.
+
 Tested on **Zabbix 7.0 LTS** (works on 6.4 and newer).
 
 ## What the email contains
@@ -18,6 +20,19 @@ Tested on **Zabbix 7.0 LTS** (works on 6.4 and newer).
 - Disk alerts: `/var: 82.5% used (41.2 GB of 50.0 GB)`
 - One graph per unit type: a trigger that uses memory (GB) and CPU load gets two readable graphs instead of one squashed chart. Each graph starts an hour before the alert.
 - Optional link to the problem in Zabbix
+
+## Email language
+
+All email text (greeting, labels, severity names, date format, closing) is in one file per language:
+
+| File | Language |
+|---|---|
+| `lang/tr.json` | Turkish (default) |
+| `lang/en.json` | English |
+
+- Set the default with `EMAIL_LANGUAGE=tr` or `EMAIL_LANGUAGE=en` in `.env`.
+- In customer mode, a customer can get a different language: add `language = en` to its section in `customers.ini`.
+- To change the wording, edit the file. To add a language, copy `en.json` to e.g. `de.json`, translate the values, and set `language = de`.
 
 ## How it works
 
@@ -41,8 +56,9 @@ Menu names are from Zabbix 7.0.
 # AlertScriptsPath in zabbix_server.conf, usually /usr/lib/zabbix/alertscripts
 cd /usr/lib/zabbix/alertscripts
 cp /path/to/zabbix_graph_email.py .
+cp -r /path/to/lang .                      # email text, must sit next to the script
 cp /path/to/.env.example .env              # fill in your values
-chown zabbix:zabbix zabbix_graph_email.py .env
+chown -R zabbix:zabbix zabbix_graph_email.py .env lang
 chmod 750 zabbix_graph_email.py
 chmod 600 .env
 
@@ -86,6 +102,7 @@ Using both modes means a customer alert emails the customer *and* your team.
 | `ZABBIX_API_TOKEN` | API token |
 | `ZABBIX_USER` / `ZABBIX_PASSWORD` | Web UI login, used only to download graph images |
 | `CUSTOMERS_INI_PATH` | Customer mode: path to `customers.ini` (default `/etc/zabbix/customers.ini`) |
+| `EMAIL_LANGUAGE` | `tr` (default) or `en`: which `lang/*.json` file to use |
 | `ZABBIX_VERIFY_TLS` | Set to `false` for a self-signed HTTPS frontend |
 | `GRAPH_MINUTES_BEFORE` | How far before the alert the graph starts (default 60) |
 | `LOG_FILE` | Default `/tmp/zabbix_graph_email.log` |
@@ -103,7 +120,7 @@ Find an event ID in *Monitoring → Problems*: open a problem, and the ID is in 
 
 ## Try it locally with Docker
 
-The `lab/` folder runs a complete Zabbix 7.0 setup on your computer: server, web UI, a monitored "customer" host and [Mailpit](https://mailpit.axllent.org/), which catches the emails so nothing is really sent. It configures both modes and fires test alerts.
+The `lab/` folder runs a complete Zabbix 7.0 setup on your computer: server, web UI, a monitored "customer" host and [Mailpit](https://mailpit.axllent.org/), which catches the emails so nothing is really sent. It configures both modes and fires test alerts: the customer gets the English email (`language = en` in `lab/customers.ini`) and the SOC/NOC team the Turkish one.
 
 Requires Docker Desktop. On Windows:
 

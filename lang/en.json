@@ -1,0 +1,27 @@
+{
+  "subject": "[{severity}] {host}: {alert}",
+  "greeting": "Hello,",
+  "intro": "The following alert has been triggered:",
+  "labels": {
+    "host": "Host",
+    "alert": "Alert",
+    "severity": "Severity",
+    "started": "Started",
+    "disk": "Disk"
+  },
+  "disk_used": "{fs}: {percent}% used",
+  "disk_sizes": " ({used} of {total})",
+  "date_format": "%Y-%m-%d %H:%M:%S",
+  "view_in_zabbix": "View in Zabbix",
+  "graph_alt": "Graph",
+  "closing": "Best regards.",
+  "unknown_host": "Unknown host",
+  "severities": {
+    "0": "Not classified",
+    "1": "Information",
+    "2": "Warning",
+    "3": "Average",
+    "4": "High",
+    "5": "Disaster"
+  }
+}

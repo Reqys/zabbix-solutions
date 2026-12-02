@@ -14,6 +14,7 @@ failed and shows the last output line in Reports -> Action log.
 """
 
 import configparser
+import json
 import logging
 import os
 import re
@@ -40,14 +41,16 @@ CUSTOMERS_INI_PATH = os.getenv("CUSTOMERS_INI_PATH", "/etc/zabbix/customers.ini"
 VERIFY_TLS = os.getenv("ZABBIX_VERIFY_TLS", "true").lower() != "false"
 GRAPH_MINUTES_BEFORE = int(os.getenv("GRAPH_MINUTES_BEFORE", "60"))
 LOG_FILE = os.getenv("LOG_FILE", "/tmp/zabbix_graph_email.log")
+EMAIL_LANGUAGE = os.getenv("EMAIL_LANGUAGE", "tr")
+LANG_DIR = os.getenv("LANG_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "lang"))
 
-SEVERITIES = {
-    "0": ("Not classified", "#97AAB3"),
-    "1": ("Information", "#7499FF"),
-    "2": ("Warning", "#FFC859"),
-    "3": ("Average", "#FFA059"),
-    "4": ("High", "#E97659"),
-    "5": ("Disaster", "#E45959"),
+SEVERITY_COLORS = {
+    "0": "#97AAB3",  # Not classified
+    "1": "#7499FF",  # Information
+    "2": "#FFC859",  # Warning
+    "3": "#FFA059",  # Average
+    "4": "#E97659",  # High
+    "5": "#E45959",  # Disaster
 }
 NUMERIC_TYPES = {"0", "3"}  # float, unsigned
 
@@ -126,7 +129,8 @@ def human_bytes(value):
 
 
 def disk_details(item):
-    """For a filesystem item, return e.g. '/var: 82.5% used (41.2 GB of 50.0 GB)'."""
+    """For a filesystem item, return {'fs', 'percent', 'used', 'total'}; the
+    language file turns it into e.g. '/var: 82.5% used (41.2 GB of 50.0 GB)'."""
     fs = fs_name_from_key(item["key_"])
     if not fs:
         return None
@@ -144,10 +148,11 @@ def disk_details(item):
                 values[kind] = sibling["lastvalue"]
     if "pused" not in values:
         return None
-    text = f"{fs}: {float(values['pused']):.1f}% used"
+    disk = {"fs": fs, "percent": f"{float(values['pused']):.1f}"}
     if "used" in values and "total" in values:
-        text += f" ({human_bytes(values['used'])} of {human_bytes(values['total'])})"
-    return text
+        disk["used"] = human_bytes(values["used"])
+        disk["total"] = human_bytes(values["total"])
+    return disk
 
 
 # ------------------------------------------------------------------- Graph
@@ -186,10 +191,12 @@ def fetch_graphs(items, event_clock):
 
 def get_recipients(target):
     """Team mode: target is one or more email addresses (from {ALERT.SENDTO}).
-    Customer mode: target is a customer ID looked up in customers.ini."""
+    Customer mode: target is a customer ID looked up in customers.ini, whose
+    section may set `language = en` to override EMAIL_LANGUAGE.
+    Returns (to, cc, bcc, language)."""
     if "@" in target:
         to = [a.strip() for a in re.split(r"[,;]", target) if a.strip()]
-        return to, [], []
+        return to, [], [], EMAIL_LANGUAGE
 
     customer_id = target
     config = configparser.ConfigParser()
@@ -205,26 +212,45 @@ def get_recipients(target):
     to, cc, bcc = split("to"), split("cc"), split("bcc")
     if not to:
         raise AlertError(f"No 'to' address for [{section}]")
-    return to, cc, bcc
+    language = config[section].get("language", EMAIL_LANGUAGE).strip()
+    return to, cc, bcc, language
 
 
 # ------------------------------------------------------------------- Email
 
-def build_email(event, disk_text, graphs, to, cc, smtp_user):
-    severity, color = SEVERITIES.get(event["severity"], ("Unknown", "#97AAB3"))
-    host = event["hosts"][0]["name"] if event["hosts"] else "Unknown host"
-    started = datetime.fromtimestamp(int(event["clock"])).strftime("%d.%m.%Y %H:%M:%S")
+def load_language(code):
+    """Read the email text from lang/<code>.json (e.g. lang/tr.json, lang/en.json)."""
+    if not re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", code or ""):
+        raise AlertError(f"Invalid language code '{code}'")
+    path = os.path.join(LANG_DIR, f"{code}.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        raise AlertError(f"Language file not found: {path}")
+
+
+def build_email(event, disk, graphs, to, cc, smtp_user, text):
+    severity = text["severities"].get(event["severity"], event["severity"])
+    color = SEVERITY_COLORS.get(event["severity"], "#97AAB3")
+    host = event["hosts"][0]["name"] if event["hosts"] else text["unknown_host"]
+    started = datetime.fromtimestamp(int(event["clock"])).strftime(text["date_format"])
 
     msg = MIMEMultipart("related")
-    msg["Subject"] = f"[{severity}] {host}: {event['name']}"
+    msg["Subject"] = text["subject"].format(severity=severity, host=host, alert=event["name"])
     msg["From"] = smtp_user
     msg["To"] = ", ".join(to)
     if cc:
         msg["Cc"] = ", ".join(cc)
 
-    rows = [("Host", host), ("Alarm", event["name"]), ("Önem", severity), ("Başlangıç", started)]
-    if disk_text:
-        rows.append(("Disk", disk_text))
+    labels = text["labels"]
+    rows = [(labels["host"], host), (labels["alert"], event["name"]),
+            (labels["severity"], severity), (labels["started"], started)]
+    if disk:
+        disk_text = text["disk_used"].format(**disk)
+        if "used" in disk:
+            disk_text += text["disk_sizes"].format(**disk)
+        rows.append((labels["disk"], disk_text))
     table = "".join(
         f'<tr><td style="padding:4px 12px 4px 0;color:#666">{escape(k)}</td>'
         f'<td style="padding:4px 0"><strong>{escape(v)}</strong></td></tr>'
@@ -233,17 +259,18 @@ def build_email(event, disk_text, graphs, to, cc, smtp_user):
     link = ""
     if ZABBIX_PUBLIC_URL:
         url = f"{ZABBIX_PUBLIC_URL}/tr_events.php?triggerid={event['objectid']}&eventid={event['eventid']}"
-        link = f'<p><a href="{escape(url)}">Zabbix\'te görüntüle</a></p>'
+        link = f'<p><a href="{escape(url)}">{escape(text["view_in_zabbix"])}</a></p>'
     graph_html = "".join(
-        f'<p><img src="cid:graph{n}" alt="Grafik" style="max-width:100%"></p>' for n in range(len(graphs))
+        f'<p><img src="cid:graph{n}" alt="{escape(text["graph_alt"])}" style="max-width:100%"></p>'
+        for n in range(len(graphs))
     )
 
     html = f"""<html><body style="font-family:Arial,sans-serif;font-size:14px;color:#222">
-<p>Selamlar,</p>
-<p>Aşağıdaki alarm tetiklendi:</p>
+<p>{escape(text["greeting"])}</p>
+<p>{escape(text["intro"])}</p>
 <div style="border-left:4px solid {color};padding-left:12px"><table>{table}</table></div>
 {graph_html}{link}
-<p>Saygılarımla.</p>
+<p>{escape(text["closing"])}</p>
 </body></html>"""
     msg.attach(MIMEText(html, "html", "utf-8"))
 
@@ -274,10 +301,14 @@ def main(event_id, target):
     log.info("Event %s '%s' on %s, %d item(s), recipients %s",
              event_id, event["name"], [h["host"] for h in event["hosts"]], len(numeric), target)
 
-    disk_text = None
+    # Check recipients and language first, so a config mistake fails fast
+    to, cc, bcc, language = get_recipients(target)
+    text = load_language(language)
+
+    disk = None
     disk_items = [i for i in numeric if i["key_"].startswith("vfs.fs")]
     if disk_items:
-        disk_text = disk_details(disk_items[0])
+        disk = disk_details(disk_items[0])
         # Graph only the percentage line; sizes go in the text
         percent = [i for i in disk_items if i["units"] == "%"]
         if percent:
@@ -287,11 +318,10 @@ def main(event_id, target):
     if not numeric:
         log.info("Trigger has no numeric items, sending without a graph")
 
-    to, cc, bcc = get_recipients(target)
     smtp = get_smtp_settings()
-    msg = build_email(event, disk_text, graphs, to, cc, smtp["SMTP_USER"])
+    msg = build_email(event, disk, graphs, to, cc, smtp["SMTP_USER"], text)
     send(msg, to + cc + bcc, smtp)
-    log.info("Email sent to %s (cc %d, bcc %d)", ", ".join(to), len(cc), len(bcc))
+    log.info("Email (%s) sent to %s (cc %d, bcc %d)", language, ", ".join(to), len(cc), len(bcc))
 
 
 if __name__ == "__main__":
