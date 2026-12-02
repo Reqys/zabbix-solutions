@@ -1,0 +1,70 @@
+name: zabbix-lab
+
+# Local Zabbix 7.0 LTS lab for testing zabbix_graph_email.py
+# Web UI:  http://localhost:8080  (Admin / zabbix)
+# Mailbox: http://localhost:8025  (Mailpit catches all outgoing email)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  zabbix-server:
+    build: .
+    environment:
+      TZ: Europe/Istanbul
+      DB_SERVER_HOST: postgres
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+    volumes:
+      - ./alertscripts:/usr/lib/zabbix/alertscripts:ro
+      - ./customers.ini:/etc/zabbix/customers.ini:ro
+    depends_on:
+      - postgres
+    restart: unless-stopped
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:ubuntu-7.0-latest
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: postgres
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      PHP_TZ: Europe/Istanbul
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - zabbix-server
+    restart: unless-stopped
+
+  # Plays the part of a customer's server
+  customer-a-web01:
+    image: zabbix/zabbix-agent2:ubuntu-7.0-latest
+    hostname: customer-a-web01
+    environment:
+      ZBX_HOSTNAME: customer-a-web01
+      ZBX_SERVER_HOST: zabbix-server
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:latest
+    environment:
+      MP_SMTP_TLS_CERT: /certs/cert.pem
+      MP_SMTP_TLS_KEY: /certs/key.pem
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+    volumes:
+      - ./certs:/certs:ro
+    ports:
+      - "127.0.0.1:8025:8025"
+    restart: unless-stopped
+
+volumes:
+  pgdata:

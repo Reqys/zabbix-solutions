@@ -129,12 +129,12 @@ def get_item_info(item_id):
             "itemids": item_id,
             "selectHosts": ["host", "name"]
         },
-        "auth": ZABBIX_API_TOKEN,
         "id": 1
     }
     
     headers = {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {ZABBIX_API_TOKEN}"
     }
     
     try:
@@ -201,12 +201,12 @@ def find_disk_space_items(host_id, original_item_id):
             "searchWildcardsEnabled": True,
             "sortfield": "name"
         },
-        "auth": ZABBIX_API_TOKEN,
         "id": 1
     }
     
     headers = {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {ZABBIX_API_TOKEN}"
     }
     
     try:
@@ -523,12 +523,12 @@ def get_trigger_info(trigger_id):
             "triggerids": trigger_id,
             "selectHosts": ["host", "name"]
         },
-        "auth": ZABBIX_API_TOKEN,
         "id": 1
     }
     
     headers = {
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {ZABBIX_API_TOKEN}"
     }
     
     try:

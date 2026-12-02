@@ -5,3 +5,6 @@ __pycache__/
 .venv/
 venv/
 customers.ini
+lab/alertscripts/
+lab/certs/
+!lab/customers.ini
