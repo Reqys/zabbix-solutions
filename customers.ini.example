@@ -1,0 +1,12 @@
+# Copy to /etc/zabbix/customers.ini (or set CUSTOMERS_INI_PATH in .env).
+# One section per customer. The section name is the customer ID that
+# Zabbix passes to the script as the third parameter.
+# cc and bcc are optional, comma-separated.
+
+[customer_a]
+to = noc@customer-a.example.com
+cc = it-manager@customer-a.example.com, oncall@customer-a.example.com
+bcc = monitoring@example.com
+
+[customer_b]
+to = alerts@customer-b.example.com
